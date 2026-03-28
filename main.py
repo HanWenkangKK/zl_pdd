@@ -5,17 +5,25 @@ from playwright.async_api import async_playwright
 import re
 import os
 import sys
-import json
+import csv
+from datetime import datetime
+import threading
 
 class PDDAutomator:
     def __init__(self, root):
         self.root = root
-        self.root.title("订单后台自动化修改截图工具")
-        self.root.geometry("600x500")
+        self.root.title("订单后台自动化工具 (带Excel日志版)")
+        self.root.geometry("600x600")
 
-        # 配置变量
-        self.save_path = tk.StringVar(value=os.getcwd() + "/screenshots")
+        # 路径初始化
+        if getattr(sys, 'frozen', False):
+            self.base_path = os.path.dirname(sys.executable)
+        else:
+            self.base_path = os.path.dirname(os.path.abspath(__file__))
+
+        self.save_path = tk.StringVar(value=os.path.join(self.base_path, "screenshots"))
         self.order_list = []
+        self.page = None
         self.is_running = False
 
         self.setup_ui()
@@ -36,132 +44,143 @@ class PDDAutomator:
         # 3. 控制按钮
         btn_frame = tk.Frame(self.root)
         btn_frame.pack(pady=10)
-        tk.Button(btn_frame, text="启动并登录浏览器", command=self.launch_browser, bg="#e1f5fe").pack(side=tk.LEFT, padx=10)
-        tk.Button(btn_frame, text="开始自动化任务", command=self.start_task, bg="#c8e6c9").pack(side=tk.LEFT, padx=10)
+        tk.Button(btn_frame, text="1. 启动并登录浏览器", command=self.launch_browser, bg="#e1f5fe").pack(side=tk.LEFT, padx=10)
+        tk.Button(btn_frame, text="2. 开始自动化任务", command=self.start_task, bg="#c8e6c9").pack(side=tk.LEFT, padx=10)
 
-        # 4. 状态栏
-        self.status_label = tk.Label(self.root, text="状态: 等待操作", fg="blue")
-        self.status_label.pack(side=tk.BOTTOM, fill=tk.X)
+        # 4. 实时日志状态栏 (改用Text组件方便滚动查看)
+        tk.Label(self.root, text="实时执行记录:").pack(pady=2)
+        self.log_display = tk.Text(self.root, height=8, width=70, state=tk.DISABLED, bg="#f5f5f5")
+        self.log_display.pack(pady=5)
 
     def select_path(self):
         path = filedialog.askdirectory()
         if path: self.save_path.set(path)
 
-    def launch_browser(self):
-        # 异步启动浏览器，方便用户扫码登录
-        import threading
-        threading.Thread(target=self._run_browser_thread).start()
+    def write_gui_log(self, message):
+        """在界面记录实时日志"""
+        self.log_display.config(state=tk.NORMAL)
+        self.log_display.insert(tk.END, f"[{datetime.now().strftime('%H:%M:%S')}] {message}\n")
+        self.log_display.see(tk.END)
+        self.log_display.config(state=tk.DISABLED)
 
-    def _run_browser_thread(self):
-        asyncio.run(self._open_pdd())
+    def init_report(self):
+        """初始化CSV报表"""
+        report_path = os.path.join(self.save_path.get(), "处理结果报告.csv")
+        if not os.path.exists(self.save_path.get()):
+            os.makedirs(self.save_path.get())
+
+        # 如果文件不存在，写入表头
+        if not os.path.exists(report_path):
+            with open(report_path, 'w', newline='', encoding='utf-8-sig') as f:
+                writer = csv.writer(f)
+                writer.writerow(['处理时间', '订单号', '匹配重量', '修改价格', '处理状态', '备注说明'])
+        return report_path
+
+    def log_to_csv(self, report_path, data):
+        """写入一行数据到CSV"""
+        with open(report_path, 'a', newline='', encoding='utf-8-sig') as f:
+            writer = csv.writer(f)
+            writer.writerow([datetime.now().strftime("%Y-%m-%d %H:%M:%S")] + data)
+
+    def launch_browser(self):
+        threading.Thread(target=lambda: asyncio.run(self._open_pdd()), daemon=True).start()
 
     async def _open_pdd(self):
-        self.pw = await async_playwright().start()
+        try:
+            self.pw = await async_playwright().start()
+            # 浏览器路径指向你拷贝过来的 chrome 文件夹
+            browser_exe = os.path.join(self.base_path, "chrome", "chrome.exe")
 
-        # 获取当前运行目录
-        if getattr(sys, 'frozen', False):
-            base_path = os.path.dirname(sys.executable)
-        else:
-            base_path = os.path.dirname(os.path.abspath(__file__))
+            launch_kwargs = {"headless": False, "args": ['--start-maximized']}
+            if os.path.exists(browser_exe):
+                launch_kwargs["executable_path"] = browser_exe
+                self.write_gui_log("使用内置浏览器加载...")
 
-        # 重点：指定内置浏览器的路径
-        browser_exe = os.path.join(base_path, "chrome", "chrome.exe")
+            self.context = await self.pw.chromium.launch_persistent_context(
+                user_data_dir=os.path.join(self.base_path, "pdd_session"),
+                **launch_kwargs
+            )
+            self.page = await self.context.new_page()
+            await self.page.goto("https://mms.pinduoduo.com/orders/list")
+            self.write_gui_log("浏览器就绪，请先登录并进入订单列表页")
+        except Exception as e:
+            self.write_gui_log(f"浏览器启动失败: {str(e)}")
 
-        launch_kwargs = {
-            "headless": False,
-            "args": ['--start-maximized']
-        }
-
-        # 如果文件夹里有浏览器，就用文件夹里的
-        if os.path.exists(browser_exe):
-            launch_kwargs["executable_path"] = browser_exe
-
-        self.context = await self.pw.chromium.launch_persistent_context(
-            user_data_dir=os.path.join(base_path, "pdd_session"),
-            **launch_kwargs
-        )
-        self.page = await self.context.new_page()
-        await self.page.goto("https://mms.pinduoduo.com/orders/list")
     def start_task(self):
+        if not self.page:
+            messagebox.showerror("错误", "请先执行步骤1启动浏览器")
+            return
         orders_raw = self.order_input.get("1.0", tk.END).strip()
         if not orders_raw:
             messagebox.showwarning("提示", "请输入订单编号")
             return
         self.order_list = orders_raw.split('\n')
-        self.is_running = True
-        import threading
-        threading.Thread(target=self._run_task_thread).start()
-
-    def _run_task_thread(self):
-        asyncio.run(self.execute_logic())
+        threading.Thread(target=lambda: asyncio.run(self.execute_logic()), daemon=True).start()
 
     async def execute_logic(self):
-        if not os.path.exists(self.save_path.get()):
-            os.makedirs(self.save_path.get())
+        report_path = self.init_report()
+        self.write_gui_log(f"开始处理，共 {len(self.order_list)} 个订单...")
 
         for index, order_sn in enumerate(self.order_list):
-            if not self.is_running: break
+            order_sn = order_sn.strip()
+            if not order_sn: continue
 
             try:
-                self.status_label.config(text=f"正在处理第 {index+1}/{len(self.order_list)} 个: {order_sn}")
-
-                # 1. 输入订单号并查询 (根据你提供的 class 和 placeholder)
+                # 1. 查找订单
                 input_selector = 'input[placeholder="请输入完整订单编号"]'
-                await self.page.fill(input_selector, "") # 清空
-                await self.page.fill(input_selector, order_sn.strip())
+                await self.page.fill(input_selector, "")
+                await self.page.fill(input_selector, order_sn)
                 await self.page.keyboard.press("Enter")
 
-                # 等待结果加载 (等待商品链接出现)
-                await self.page.wait_for_selector('a._list-goodsName', timeout=10000)
-                await asyncio.sleep(0.5) # 稍微缓冲
+                # 等待加载结果，设置较短超时避免死等
+                try:
+                    await self.page.wait_for_selector('a._list-goodsName', timeout=6000)
+                except:
+                    self.write_gui_log(f"订单 {order_sn}: 未找到商品信息(跳过)")
+                    self.log_to_csv(report_path, [order_sn, "-", "-", "失败", "搜索不到结果或加载超时"])
+                    continue
 
-                # 2. 获取商品名计算价格
+                # 2. 获取商品名并计算价格
                 goods_name = await self.page.inner_text('a._list-goodsName')
                 weight_match = re.search(r'(\d+)斤', goods_name)
 
-                weight = 2 # 默认
+                weight = 2
+                note = "成功"
                 if weight_match:
                     weight = int(weight_match.group(1))
-
-                # 计算逻辑
-                if weight <= 2:
-                    final_price = "10.80"
                 else:
-                    final_price = "{:.2f}".format(10.80 + (weight - 2) * 2.0)
+                    note = "标题未匹配到重量，默认按2斤处理"
 
-                # 3. JS 注入修改 HTML (针对你提供的 td 和 div 结构)
+                final_price = "10.80" if weight <= 2 else "{:.2f}".format(10.80 + (weight - 2) * 2.0)
+
+                # 3. JS注入修改显示
                 await self.page.evaluate(f"""
                     (price) => {{
-                        // 修改商品总价 (找到包含数字的小数单元格)
-                        const tds = Array.from(document.querySelectorAll('td'));
-                        tds.forEach(td => {{
-                            if (/^\d+\.\d{{2}}$/.test(td.innerText.trim())) {{
-                                td.innerText = price;
-                            }}
+                        document.querySelectorAll('td').forEach(td => {{
+                            if (/^\\d+\\.\\d{{2}}$/.test(td.innerText.trim())) td.innerText = price;
                         }});
-                        
-                        // 修改实收金额 (根据你提供的 class)
                         const divs = document.querySelectorAll('.outerWrapper-d9019-2-2-9021');
-                        divs.forEach(div => {{
-                            div.innerText = price;
-                        }});
+                        divs.forEach(div => div.innerText = price);
                     }}
                 """, final_price)
 
-                # 4. 截图并保存 (定位整个订单表格行)
-                # 拼多多的表格行通常在 tr 标签内
+                # 4. 截图
                 row = await self.page.query_selector('tr:has(a._list-goodsName)')
+                shot_path = os.path.join(self.save_path.get(), f"{order_sn}.png")
                 if row:
-                    await row.screenshot(path=f"{self.save_path.get()}/{order_sn.strip()}.png")
+                    await row.screenshot(path=shot_path)
                 else:
-                    await self.page.screenshot(path=f"{self.save_path.get()}/{order_sn.strip()}.png")
+                    await self.page.screenshot(path=shot_path)
+
+                self.write_gui_log(f"订单 {order_sn}: 处理完成 ({weight}斤 -> {final_price})")
+                self.log_to_csv(report_path, [order_sn, f"{weight}斤", final_price, "成功", note])
 
             except Exception as e:
-                print(f"订单 {order_sn} 处理失败: {e}")
-                continue
+                self.write_gui_log(f"订单 {order_sn}: 运行出错 - {str(e)}")
+                self.log_to_csv(report_path, [order_sn, "-", "-", "程序异常", str(e)])
 
-        self.status_label.config(text="任务完成！", fg="green")
-        messagebox.showinfo("完成", "所有订单处理完毕")
+        self.write_gui_log("所有任务执行完毕！")
+        self.root.after(0, lambda: messagebox.showinfo("完成", "处理完毕，请查看报表和截图"))
 
 if __name__ == "__main__":
     root = tk.Tk()
