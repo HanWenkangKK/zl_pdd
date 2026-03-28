@@ -12,7 +12,7 @@ import threading
 class PDDAutomator:
     def __init__(self, root):
         self.root = root
-        self.root.title("订单后台自动化工具 (带Excel日志版)")
+        self.root.title("订单后台自动化工具")
         self.root.geometry("600x600")
 
         # 路径初始化
