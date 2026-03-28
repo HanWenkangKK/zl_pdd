@@ -74,7 +74,6 @@ class PDDAutomator:
         self.log_display.config(state=tk.DISABLED)
 
     def launch_browser(self):
-        """将启动任务发送到后台循环"""
         asyncio.run_coroutine_threadsafe(self._open_pdd(), self.loop)
 
     async def _open_pdd(self):
@@ -97,8 +96,7 @@ class PDDAutomator:
             )
             self.page = await self.context.new_page()
             await self.page.goto("https://mms.pinduoduo.com/orders/list")
-            # await self.page.goto("file:///C:/Users/22371/Desktop/%E6%96%B0%E5%BB%BA%20%E6%96%87%E6%9C%AC%E6%96%87%E6%A1%A3%20(2).html")
-            self.write_gui_log("浏览器已就绪，请登录后确保在订单列表页")
+            self.write_gui_log("浏览器已就绪，请登录后进入订单列表页")
         except Exception as e:
             self.write_gui_log(f"启动失败: {str(e)}")
 
@@ -110,7 +108,6 @@ class PDDAutomator:
         if not raw: return
 
         waybills = [s.strip() for s in raw.split('\n') if s.strip()]
-        # 将执行任务发送到后台同一个循环
         asyncio.run_coroutine_threadsafe(self.execute_logic(waybills), self.loop)
 
     async def execute_logic(self, waybills):
@@ -119,47 +116,52 @@ class PDDAutomator:
 
         for sn in waybills:
             try:
-                # 检查页面状态
                 if self.page.is_closed():
                     self.write_gui_log("浏览器已关闭，停止任务")
                     break
 
-                # 搜索快递单号
+                # 搜索
                 input_selector = 'input[placeholder*="快递单号"]'
                 await self.page.fill(input_selector, "")
                 await self.page.fill(input_selector, sn)
                 await self.page.keyboard.press("Enter")
 
                 try:
-                    # 等待查询结果加载 (商品名出现)
                     await self.page.wait_for_selector('a._list-goodsName', timeout=8000)
-                    # 额外等待一小会儿，确保价格修改的 JS 已渲染完成
-                    await self.page.wait_for_timeout(500)
                 except:
-                    self.write_gui_log(f"单号 {sn}: 搜不到结果或加载超时")
+                    self.write_gui_log(f"单号 {sn}: 搜不到结果")
                     self.log_to_csv(report_path, [sn, "-", "-", "失败", "未搜到结果"])
                     continue
 
-                # 逻辑处理：获取重量并计算新价格
+                # --- 严谨匹配逻辑 ---
                 goods_name = await self.page.inner_text('a._list-goodsName')
                 weight_match = re.search(r'(\d+)斤', goods_name)
-                weight = int(weight_match.group(1)) if weight_match else 2
+
+                if not weight_match:
+                    self.write_gui_log(f"单号 {sn}: 标题未匹配到'斤'，跳过处理")
+                    self.log_to_csv(report_path, [sn, "无", "-", "跳过", "标题无斤数关键词"])
+                    continue
+
+                # 匹配成功，提取重量
+                weight = int(weight_match.group(1))
                 final_price = "10.80" if weight <= 2 else "{:.2f}".format(10.80 + (weight - 2) * 2.0)
 
-                # JS 注入：修改页面显示的价格
+                # 修改显示
                 await self.page.evaluate(f"""(p) => {{
-                    // 修改普通表格单元格内的价格
                     document.querySelectorAll('td').forEach(td => {{
                         if (/^\\d+\\.\\d{{2}}$/.test(td.innerText.trim())) td.innerText = p;
                     }});
-                    // 修改特定实收金额 div 的价格
                     document.querySelectorAll('.outerWrapper-d9019-2-2-9021').forEach(div => div.innerText = p);
                 }}""", final_price)
 
-                # --- 【修改后的截图逻辑】 ---
-                # 1. 先定位到包含商品名的那一行
+                # 截图逻辑升级
+                # 等待半秒确保JS修改在截屏前渲染完成
+                await self.page.wait_for_timeout(500)
+
+                # 定位行，然后寻找最近的 table 元素以包含表头
                 row = await self.page.query_selector('tr:has(a._list-goodsName)')
                 shot_path = os.path.join(self.save_path.get(), f"{sn}.png")
+
                 if row:
                     # 2. 向上寻找父元素以扩大范围
                     # 使用 XPath 的 .. 表示上一级。往上找 3 层通常能包住表头和边框
@@ -175,11 +177,7 @@ class PDDAutomator:
                     else:
                         await row.screenshot(path=shot_path)
                 else:
-                    # 兜底方案：如果找不到行，截取当前可视窗口
-                    await self.page.screenshot(path=shot_path)
-                    self.write_gui_log(f"单号 {sn}: 成功 (行定位失败，已截取窗口)")
-
-                self.log_to_csv(report_path, [sn, f"{weight}斤", final_price, "成功", ""])
+                    self.write_gui_log(f"单号 {sn}: 截图失败 (找不到行)")
 
             except Exception as e:
                 self.write_gui_log(f"单号 {sn}: 异常 - {str(e)}")
