@@ -8,6 +8,7 @@ import sys
 import csv
 from datetime import datetime
 import threading
+import random  # 在文件顶部导入
 
 class PDDAutomator:
     def __init__(self, root):
@@ -92,6 +93,9 @@ class PDDAutomator:
 
             self.context = await self.pw.chromium.launch_persistent_context(
                 user_data_dir=os.path.join(self.base_path, "pdd_session"),
+                # 添加以下这一行，移除自动化特征
+                ignore_default_args=["--enable-automation"],
+                viewport={'width': 1920, 'height': 1080},
                 **launch_kwargs
             )
             self.page = await self.context.new_page()
@@ -121,10 +125,25 @@ class PDDAutomator:
                     break
 
                 # 搜索
+                # 1. 搜索前的随机等待 (1-2秒)
+                await self.page.wait_for_timeout(random.randint(1000, 2000))
+                self.write_gui_log(f"随机等待1到2秒")
                 input_selector = 'input[placeholder*="快递单号"]'
                 await self.page.fill(input_selector, "")
-                await self.page.fill(input_selector, sn)
-                await self.page.keyboard.press("Enter")
+                await self.page.type(input_selector, sn, delay=random.randint(50, 150))
+
+                # 找到搜索按钮并点击，而不是只按回车
+                search_btn = await self.page.query_selector('button:has-text("查询")')
+                if search_btn:
+                    # 模拟鼠标移动到按钮上
+                    box = await search_btn.bounding_box()
+                    await self.page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2)
+                    await search_btn.click()
+
+                # await self.page.keyboard.press("Enter")
+
+                # 2. 搜索后的等待 (1.5-3秒)
+                await self.page.wait_for_timeout(random.randint(1500, 3000))
 
                 try:
                     await self.page.wait_for_selector('a._list-goodsName', timeout=8000)
@@ -171,7 +190,7 @@ class PDDAutomator:
                         if grandparent:
                             # 最终在“祖父”级别截图，范围会比单行大得多，通常能带上表头
                             await grandparent.screenshot(path=shot_path)
-                            self.write_gui_log(f"单号 {sn}: 成功 (已扩充截图范围)")
+                            self.write_gui_log(f"单号 {sn}: 成功")
                         else:
                             await container.screenshot(path=shot_path)
                     else:
@@ -182,6 +201,9 @@ class PDDAutomator:
             except Exception as e:
                 self.write_gui_log(f"单号 {sn}: 异常 - {str(e)}")
                 self.log_to_csv(report_path, [sn, "-", "-", "异常", str(e)])
+
+            # 3. 处理完一个单号后的大休息 (3-6秒)
+            await self.page.wait_for_timeout(random.randint(3000, 6000))
 
         self.write_gui_log(">>> 任务全部完成 <<<")
 
