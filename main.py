@@ -12,7 +12,7 @@ import threading
 class PDDAutomator:
     def __init__(self, root):
         self.root = root
-        self.root.title("拼多多后台自动化工具 - 线程同步增强版")
+        self.root.title("拼多多后台自动化工具")
         self.root.geometry("600x650")
 
         # 路径初始化
@@ -97,6 +97,7 @@ class PDDAutomator:
             )
             self.page = await self.context.new_page()
             await self.page.goto("https://mms.pinduoduo.com/orders/list")
+            # await self.page.goto("file:///C:/Users/22371/Desktop/%E6%96%B0%E5%BB%BA%20%E6%96%87%E6%9C%AC%E6%96%87%E6%A1%A3%20(2).html")
             self.write_gui_log("浏览器已就绪，请登录后确保在订单列表页")
         except Exception as e:
             self.write_gui_log(f"启动失败: {str(e)}")
@@ -130,31 +131,54 @@ class PDDAutomator:
                 await self.page.keyboard.press("Enter")
 
                 try:
+                    # 等待查询结果加载 (商品名出现)
                     await self.page.wait_for_selector('a._list-goodsName', timeout=8000)
+                    # 额外等待一小会儿，确保价格修改的 JS 已渲染完成
+                    await self.page.wait_for_timeout(500)
                 except:
-                    self.write_gui_log(f"单号 {sn}: 搜不到结果")
+                    self.write_gui_log(f"单号 {sn}: 搜不到结果或加载超时")
                     self.log_to_csv(report_path, [sn, "-", "-", "失败", "未搜到结果"])
                     continue
 
-                # 逻辑处理
+                # 逻辑处理：获取重量并计算新价格
                 goods_name = await self.page.inner_text('a._list-goodsName')
                 weight_match = re.search(r'(\d+)斤', goods_name)
                 weight = int(weight_match.group(1)) if weight_match else 2
                 final_price = "10.80" if weight <= 2 else "{:.2f}".format(10.80 + (weight - 2) * 2.0)
 
+                # JS 注入：修改页面显示的价格
                 await self.page.evaluate(f"""(p) => {{
+                    // 修改普通表格单元格内的价格
                     document.querySelectorAll('td').forEach(td => {{
                         if (/^\\d+\\.\\d{{2}}$/.test(td.innerText.trim())) td.innerText = p;
                     }});
+                    // 修改特定实收金额 div 的价格
                     document.querySelectorAll('.outerWrapper-d9019-2-2-9021').forEach(div => div.innerText = p);
                 }}""", final_price)
 
-                # 截图
+                # --- 【修改后的截图逻辑】 ---
+                # 1. 先定位到包含商品名的那一行
                 row = await self.page.query_selector('tr:has(a._list-goodsName)')
                 shot_path = os.path.join(self.save_path.get(), f"{sn}.png")
-                await (row if row else self.page).screenshot(path=shot_path)
+                if row:
+                    # 2. 向上寻找父元素以扩大范围
+                    # 使用 XPath 的 .. 表示上一级。往上找 3 层通常能包住表头和边框
+                    container = await row.query_selector('xpath=./..') # 第一层父级 (tbody)
+                    if container:
+                        grandparent = await container.query_selector('xpath=./..') # 第二层父级 (table)
+                        if grandparent:
+                            # 最终在“祖父”级别截图，范围会比单行大得多，通常能带上表头
+                            await grandparent.screenshot(path=shot_path)
+                            self.write_gui_log(f"单号 {sn}: 成功 (已扩充截图范围)")
+                        else:
+                            await container.screenshot(path=shot_path)
+                    else:
+                        await row.screenshot(path=shot_path)
+                else:
+                    # 兜底方案：如果找不到行，截取当前可视窗口
+                    await self.page.screenshot(path=shot_path)
+                    self.write_gui_log(f"单号 {sn}: 成功 (行定位失败，已截取窗口)")
 
-                self.write_gui_log(f"单号 {sn}: 成功 ({weight}斤)")
                 self.log_to_csv(report_path, [sn, f"{weight}斤", final_price, "成功", ""])
 
             except Exception as e:
