@@ -168,48 +168,53 @@ class PDDAutomatorV4:
 
                 try:
                     await page.goto(file_url)
-                    # 等待渲染
-                    await page.wait_for_timeout(500)
+                    await page.wait_for_timeout(500) # 等待渲染
 
-                    # 1. 参考老版本逻辑：提取标题中的“斤”并计算价格
-                    goods_name = await page.inner_text('a._list-goodsName')
-                    weight_match = re.search(r'(\d+)斤', goods_name)
+                    # --- 优化后的识别逻辑 ---
+                    # 1. 找到订单行
+                    row = await page.query_selector('tr:has(a._list-goodsName)')
 
-                    if weight_match:
-                        weight = int(weight_match.group(1))
-                        # 阶梯计费逻辑
-                        final_price = "10.80" if weight <= 2 else "{:.2f}".format(10.80 + (weight - 2) * 2.0)
+                    if row:
+                        # 获取整行的文本内容（包含标题、规格、价格等所有文字）
+                        full_text = await row.inner_text()
 
-                        # 2. 修改价格显示 (参考老版本 evaluate)
-                        await page.evaluate(f"""(p) => {{
-                            document.querySelectorAll('td').forEach(td => {{
-                                if (/^\\d+\\.\\d{{2}}$/.test(td.innerText.trim())) td.innerText = p;
-                            }});
-                            // 针对特定类名的修改
-                            document.querySelectorAll('.outerWrapper-d9019-2-2-9021').forEach(div => div.innerText = p);
-                        }}""", final_price)
+                        # 在全文中匹配“XX斤”
+                        weight_match = re.search(r'(\d+)斤', full_text)
 
-                        # 3. 截图逻辑升级 (寻找父级以包含表头)
-                        row = await page.query_selector('tr:has(a._list-goodsName)')
-                        shot_path = os.path.join(self.save_path.get(), f"{sn}.png")
+                        if weight_match:
+                            weight = int(weight_match.group(1))
+                            # 阶梯计费逻辑
+                            final_price = "10.80" if weight <= 2 else "{:.2f}".format(10.80 + (weight - 2) * 2.0)
 
-                        if row:
+                            # 修改价格显示
+                            await page.evaluate(f"""(p) => {{
+                                // 修改所有符合价格格式的单元格
+                                document.querySelectorAll('td').forEach(td => {{
+                                    if (/^\\d+\\.\\d{{2}}$/.test(td.innerText.trim())) td.innerText = p;
+                                }});
+                                // 修改特定样式的价格容器
+                                document.querySelectorAll('div[class*=\"outerWrapper\"]').forEach(div => {{
+                                    if (/^\\d+\\.\\d{{2}}$/.test(div.innerText.trim())) div.innerText = p;
+                                }});
+                            }}""", final_price)
+
+                            # 截图逻辑 (保持祖父级截图，确保带表头)
+                            shot_path = os.path.join(self.save_path.get(), f"{sn}.png")
                             container = await row.query_selector('xpath=./..') # tbody
                             grandparent = await container.query_selector('xpath=./..') if container else None # table
                             target = grandparent if grandparent else (container if container else row)
 
                             await target.screenshot(path=shot_path)
-                            self.write_gui_log(f"单号 {sn}: 处理成功 (重量:{weight}斤, 价格:{final_price})")
+                            self.write_gui_log(f"单号 {sn}: 匹配成功 ({weight}斤 -> {final_price}元)")
                             self.log_to_csv(report_path, [sn, weight, final_price, "成功"])
                         else:
-                            self.write_gui_log(f"单号 {sn}: 未找到订单行")
+                            self.write_gui_log(f"单号 {sn}: 未在标题或规格中找到'斤'，跳过")
+                            self.log_to_csv(report_path, [sn, "-", "-", "跳过"])
                     else:
-                        self.write_gui_log(f"单号 {sn}: 标题未匹配到斤数，跳过")
-                        self.log_to_csv(report_path, [sn, "-", "-", "跳过"])
+                        self.write_gui_log(f"单号 {sn}: 页面未识别到订单行结构")
 
                 except Exception as e:
-                    self.write_gui_log(f"单号 {sn}: 处理失败 - {str(e)}")
-
+                    self.write_gui_log(f"单号 {sn}: 处理异常 - {str(e)}")
             await browser.close()
 
         self.root.after(0, lambda: self.btn_process.config(state="normal"))
