@@ -129,18 +129,18 @@ class PDDAutomatorV4:
                 pyperclip.copy(sn)
                 pyautogui.hotkey('ctrl', 'v')
                 pyautogui.click(self.coords["query"])
-                time.sleep(random.uniform(4, 6))
+                time.sleep(random.uniform(0.5, 1))
 
                 # 保存 MHTML
                 pyautogui.hotkey('ctrl', 's')
-                time.sleep(2)
+                time.sleep(0.5)
                 pyperclip.copy(sn)
                 pyautogui.hotkey('ctrl', 'v')
                 time.sleep(0.5)
                 pyautogui.press('enter')
 
                 self.write_gui_log(f"单号 {sn}: 已发起保存请求")
-                time.sleep(random.randint(5, 8))
+                time.sleep(0.5)
 
             self.root.after(0, lambda: messagebox.showinfo("完成", "所有单号查询及保存指令已完成！"))
         finally:
