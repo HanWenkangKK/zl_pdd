@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import messagebox, filedialog, scrolledtext
 import asyncio
 from playwright.async_api import async_playwright
+import re
 import os
 import sys
 import csv
@@ -13,11 +14,11 @@ import pyperclip
 import pygetwindow as gw
 from datetime import datetime
 
-class PDDAutomatorV3:
+class PDDAutomatorV4:
     def __init__(self, root):
         self.root = root
-        self.root.title("拼多多后台自动化工具 (采集+处理一体化版)")
-        self.root.geometry("700x750")
+        self.root.title("拼多多后台自动化工具 (离线处理增强版)")
+        self.root.geometry("750x800")
 
         # 路径初始化
         if getattr(sys, 'frozen', False):
@@ -30,10 +31,9 @@ class PDDAutomatorV3:
         self.is_running = False
         self.coords = {"search": None, "query": None}
 
-        # 配置变量
+        # 配置变量 (全部通过 StringVar 管理，方便界面同步)
         self.mhtml_path = tk.StringVar(value=os.path.join(self.base_path, "mhtml_files"))
         self.save_path = tk.StringVar(value=os.path.join(self.base_path, "screenshots"))
-        self.target_price = tk.StringVar(value="0.01")
 
         # 启动后台异步线程
         self.thread = threading.Thread(target=self._start_async_loop, daemon=True)
@@ -47,39 +47,49 @@ class PDDAutomatorV3:
         self.loop.run_forever()
 
     def setup_ui(self):
-        # --- 1. 采集配置区 ---
-        frame_top = tk.LabelFrame(self.root, text="阶段一：在线采集 (物理模拟)", padx=10, pady=10)
+        # --- 阶段一：在线采集 (物理模拟) ---
+        frame_top = tk.LabelFrame(self.root, text="阶段一：在线保存 MHTML (使用360浏览器)", padx=10, pady=10)
         frame_top.pack(fill="x", padx=10, pady=5)
 
-        tk.Button(frame_top, text="第一步：拾取 360 浏览器坐标",
-                  command=self.pick_coords, bg="#e3f2fd").grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
+        tk.Button(frame_top, text="1. 拾取浏览器坐标 (搜索框 & 查询按钮)",
+                  command=self.pick_coords, bg="#e3f2fd").pack(fill="x", pady=5)
 
-        tk.Label(frame_top, text="MHTML 保存目录:").grid(row=1, column=0, sticky="w")
-        tk.Entry(frame_top, textvariable=self.mhtml_path).grid(row=1, column=1, sticky="ew")
+        tk.Label(frame_top, text="待查单号 (一行一个):").pack(anchor="w")
+        self.sn_input = scrolledtext.ScrolledText(frame_top, height=8)
+        self.sn_input.pack(fill="x", pady=5)
 
-        tk.Label(frame_top, text="待查单号 (一行一个):").grid(row=2, column=0, sticky="nw")
-        self.sn_input = scrolledtext.ScrolledText(frame_top, height=8, width=50)
-        self.sn_input.grid(row=2, column=1, pady=5)
+        self.btn_capture = tk.Button(frame_top, text="开始自动查询并保存", command=self.start_capture, bg="#c8e6c9")
+        self.btn_capture.pack(fill="x")
 
-        self.btn_capture = tk.Button(frame_top, text="开始【查询并保存MHTML】", command=self.start_capture, bg="#c8e6c9")
-        self.btn_capture.grid(row=3, column=0, columnspan=2, sticky="ew")
-
-        # --- 2. 离线处理区 ---
-        frame_bot = tk.LabelFrame(self.root, text="阶段二：离线处理 (Playwright)", padx=10, pady=10)
+        # --- 阶段二：离线处理 (Playwright) ---
+        frame_bot = tk.LabelFrame(self.root, text="阶段二：批量处理 MHTML (Playwright)", padx=10, pady=10)
         frame_bot.pack(fill="x", padx=10, pady=5)
 
-        tk.Label(frame_bot, text="修改价格为:").grid(row=0, column=0, sticky="w")
-        tk.Entry(frame_bot, textvariable=self.target_price).grid(row=0, column=1, sticky="ew")
+        # MHTML 读取路径
+        tk.Label(frame_bot, text="MHTML 文件所在目录:").pack(anchor="w")
+        path_mhtml_f = tk.Frame(frame_bot)
+        path_mhtml_f.pack(fill="x")
+        tk.Entry(path_mhtml_f, textvariable=self.mhtml_path).pack(side=tk.LEFT, fill="x", expand=True)
+        tk.Button(path_mhtml_f, text="浏览", command=lambda: self.select_dir(self.mhtml_path)).pack(side=tk.LEFT)
 
-        tk.Label(frame_bot, text="截图保存目录:").grid(row=1, column=0, sticky="w")
-        tk.Entry(frame_bot, textvariable=self.save_path).grid(row=1, column=1, sticky="ew")
+        # 截图保存路径
+        tk.Label(frame_bot, text="截图保存目录:").pack(anchor="w", pady=(5,0))
+        path_save_f = tk.Frame(frame_bot)
+        path_save_f.pack(fill="x")
+        tk.Entry(path_save_f, textvariable=self.save_path).pack(side=tk.LEFT, fill="x", expand=True)
+        tk.Button(path_save_f, text="浏览", command=lambda: self.select_dir(self.save_path)).pack(side=tk.LEFT)
 
-        self.btn_process = tk.Button(frame_bot, text="开始【批量修改并截图】", command=self.start_process, bg="#fff9c4")
-        self.btn_process.grid(row=2, column=0, columnspan=2, sticky="ew", pady=10)
+        self.btn_process = tk.Button(frame_bot, text="开始【修改价格+计算重量+截图】",
+                                     command=self.start_process, bg="#fff9c4", height=2)
+        self.btn_process.pack(fill="x", pady=10)
 
-        # --- 3. 日志区 ---
+        # --- 日志显示 ---
         self.log_area = scrolledtext.ScrolledText(self.root, height=10, state='disabled', bg="#f5f5f5")
         self.log_area.pack(fill="both", expand=True, padx=10, pady=5)
+
+    def select_dir(self, var):
+        path = filedialog.askdirectory()
+        if path: var.set(path)
 
     def write_gui_log(self, msg):
         now = datetime.now().strftime('%H:%M:%S')
@@ -91,125 +101,127 @@ class PDDAutomatorV3:
     # ================= 阶段一：采集逻辑 =================
     def pick_coords(self):
         def _pick():
-            messagebox.showinfo("拾取指引", "点击确定后，3秒内将鼠标移至【搜索框】并保持不动")
+            messagebox.showinfo("指引", "点击确定后，3秒内将鼠标移至【搜索框】")
             time.sleep(3)
             self.coords["search"] = pyautogui.position()
-            self.write_gui_log(f"已记录搜索框坐标: {self.coords['search']}")
-
-            messagebox.showinfo("拾取指引", "点击确定后，3秒内将鼠标移至【查询按钮】并保持不动")
+            messagebox.showinfo("指引", "已记录。3秒内将鼠标移至【查询按钮】")
             time.sleep(3)
             self.coords["query"] = pyautogui.position()
-            self.write_gui_log(f"已记录查询按钮坐标: {self.coords['query']}")
-            messagebox.showinfo("成功", "所有必要坐标拾取完成！")
+            messagebox.showinfo("成功", "坐标拾取完成！")
+            self.write_gui_log("坐标拾取成功。")
         threading.Thread(target=_pick, daemon=True).start()
 
     def start_capture(self):
-        if not self.coords["search"] or not self.coords["query"]:
-            return messagebox.showwarning("提示", "请先完成坐标拾取！")
-
+        if not self.coords["search"]: return messagebox.showwarning("错误", "请先拾取坐标")
         sns = [s.strip() for s in self.sn_input.get("1.0", tk.END).split('\n') if s.strip()]
-        if not sns:
-            return messagebox.showwarning("提示", "请输入待查单号！")
-
-        self.btn_capture.config(state="disabled", text="任务运行中...")
-        self.is_running = True
+        if not sns: return
+        self.btn_capture.config(state="disabled")
         threading.Thread(target=self.run_capture_loop, args=(sns,), daemon=True).start()
 
     def run_capture_loop(self, sns):
         try:
-            if not os.path.exists(self.mhtml_path.get()): os.makedirs(self.mhtml_path.get())
+            wins = gw.getWindowsWithTitle("拼多多商家后台")
+            if wins: wins[0].activate()
 
-            total = len(sns)
-            for idx, sn in enumerate(sns):
-                if not self.is_running: break
-                self.write_gui_log(f"({idx+1}/{total}) 正在处理: {sn}")
-
-                # 1. 模拟输入与点击
+            for sn in sns:
                 pyautogui.click(self.coords["search"])
                 pyautogui.hotkey('ctrl', 'a'); pyautogui.press('backspace')
                 pyperclip.copy(sn)
                 pyautogui.hotkey('ctrl', 'v')
                 pyautogui.click(self.coords["query"])
+                time.sleep(random.uniform(4, 6))
 
-                time.sleep(random.uniform(1.5, 2.0)) # 等待加载
-
-                # 2. 模拟 Ctrl+S
+                # 保存 MHTML
                 pyautogui.hotkey('ctrl', 's')
-                time.sleep(1.5)
-
-                # 3. 自动输入单号作为文件名
+                time.sleep(2)
                 pyperclip.copy(sn)
                 pyautogui.hotkey('ctrl', 'v')
                 time.sleep(0.5)
                 pyautogui.press('enter')
 
-                self.write_gui_log(f"单号 {sn}: 保存指令已发送")
-                time.sleep(random.randint(5, 8)) # 避风控
+                self.write_gui_log(f"单号 {sn}: 已发起保存请求")
+                time.sleep(random.randint(5, 8))
 
-            self.write_gui_log(">>> 采集任务全部完成 <<<")
-            self.root.after(0, lambda: messagebox.showinfo("任务完成", f"已完成 {total} 个单号的 MHTML 采集保存！"))
-
+            self.root.after(0, lambda: messagebox.showinfo("完成", "所有单号查询及保存指令已完成！"))
         finally:
-            self.is_running = False
-            self.root.after(0, lambda: self.btn_capture.config(state="normal", text="开始【查询并保存MHTML】"))
+            self.root.after(0, lambda: self.btn_capture.config(state="normal"))
 
-    # ================= 阶段二：离线处理逻辑 =================
+    # ================= 阶段二：离线处理 (Playwright) =================
     def start_process(self):
         mhtml_dir = self.mhtml_path.get()
-        if not os.path.exists(mhtml_dir):
-            return messagebox.showwarning("错误", "MHTML 目录不存在，请先执行采集任务。")
-
-        self.btn_process.config(state="disabled", text="离线处理中...")
+        if not os.path.exists(mhtml_dir): return messagebox.showwarning("错误", "MHTML 目录不存在")
+        self.btn_process.config(state="disabled")
         asyncio.run_coroutine_threadsafe(self.run_offline_task(mhtml_dir), self.loop)
 
     async def run_offline_task(self, mhtml_dir):
         report_path = self.init_report()
         files = [f for f in os.listdir(mhtml_dir) if f.endswith(".mhtml")]
-        total = len(files)
-
-        if total == 0:
-            self.write_gui_log("文件夹内没有找到 .mhtml 文件")
-            self.root.after(0, lambda: self.btn_process.config(state="normal", text="开始【批量修改并截图】"))
-            return
 
         async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=False) # 设为 False 方便朋友查看过程
+            browser = await p.chromium.launch(headless=False)
             context = await browser.new_context(viewport={'width': 1920, 'height': 1080})
             page = await context.new_page()
 
-            for idx, file_name in enumerate(files):
+            for file_name in files:
                 sn = file_name.replace(".mhtml", "")
                 file_url = f"file:///{os.path.abspath(os.path.join(mhtml_dir, file_name))}"
 
                 try:
                     await page.goto(file_url)
-                    target_p = self.target_price.get()
+                    # 等待渲染
+                    await page.wait_for_timeout(500)
 
-                    # 修改 HTML 文字逻辑
-                    await page.evaluate(f"document.body.innerHTML = document.body.innerHTML.replace(/原价/g, '{target_p}')")
+                    # 1. 参考老版本逻辑：提取标题中的“斤”并计算价格
+                    goods_name = await page.inner_text('a._list-goodsName')
+                    weight_match = re.search(r'(\d+)斤', goods_name)
 
-                    shot_path = os.path.join(self.save_path.get(), f"final_{sn}.png")
-                    if not os.path.exists(self.save_path.get()): os.makedirs(self.save_path.get())
+                    if weight_match:
+                        weight = int(weight_match.group(1))
+                        # 阶梯计费逻辑
+                        final_price = "10.80" if weight <= 2 else "{:.2f}".format(10.80 + (weight - 2) * 2.0)
 
-                    await page.screenshot(path=shot_path)
-                    self.write_gui_log(f"({idx+1}/{total}) 处理成功: {sn}")
-                    self.log_to_csv(report_path, [sn, "成功", target_p])
+                        # 2. 修改价格显示 (参考老版本 evaluate)
+                        await page.evaluate(f"""(p) => {{
+                            document.querySelectorAll('td').forEach(td => {{
+                                if (/^\\d+\\.\\d{{2}}$/.test(td.innerText.trim())) td.innerText = p;
+                            }});
+                            // 针对特定类名的修改
+                            document.querySelectorAll('.outerWrapper-d9019-2-2-9021').forEach(div => div.innerText = p);
+                        }}""", final_price)
+
+                        # 3. 截图逻辑升级 (寻找父级以包含表头)
+                        row = await page.query_selector('tr:has(a._list-goodsName)')
+                        shot_path = os.path.join(self.save_path.get(), f"{sn}.png")
+
+                        if row:
+                            container = await row.query_selector('xpath=./..') # tbody
+                            grandparent = await container.query_selector('xpath=./..') if container else None # table
+                            target = grandparent if grandparent else (container if container else row)
+
+                            await target.screenshot(path=shot_path)
+                            self.write_gui_log(f"单号 {sn}: 处理成功 (重量:{weight}斤, 价格:{final_price})")
+                            self.log_to_csv(report_path, [sn, weight, final_price, "成功"])
+                        else:
+                            self.write_gui_log(f"单号 {sn}: 未找到订单行")
+                    else:
+                        self.write_gui_log(f"单号 {sn}: 标题未匹配到斤数，跳过")
+                        self.log_to_csv(report_path, [sn, "-", "-", "跳过"])
+
                 except Exception as e:
-                    self.write_gui_log(f"单号 {sn}: 截图异常 - {str(e)}")
+                    self.write_gui_log(f"单号 {sn}: 处理失败 - {str(e)}")
 
             await browser.close()
 
-        self.write_gui_log(">>> 离线处理全部完成 <<<")
-        self.root.after(0, lambda: self.btn_process.config(state="normal", text="开始【批量修改并截图】"))
-        self.root.after(0, lambda: messagebox.showinfo("离线任务完成", f"已处理 {total} 张截图，请查看 screenshots 文件夹。"))
+        self.root.after(0, lambda: self.btn_process.config(state="normal"))
+        self.root.after(0, lambda: messagebox.showinfo("处理完成", "离线修改及截图任务已全部结束！"))
 
     def init_report(self):
-        report_path = os.path.join(self.save_path.get(), "离线截图报告.csv")
+        report_path = os.path.join(self.save_path.get(), "处理结果报告.csv")
         if not os.path.exists(self.save_path.get()): os.makedirs(self.save_path.get())
         if not os.path.exists(report_path):
             with open(report_path, 'w', newline='', encoding='utf-8-sig') as f:
                 writer = csv.writer(f)
-                writer.writerow(['时间', '单号', '修改价格', '状态'])
+                writer.writerow(['时间', '单号', '匹配重量', '修改价格', '状态'])
         return report_path
 
     def log_to_csv(self, path, data):
@@ -219,5 +231,5 @@ class PDDAutomatorV3:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    app = PDDAutomatorV3(root)
+    app = PDDAutomatorV4(root)
     root.mainloop()
