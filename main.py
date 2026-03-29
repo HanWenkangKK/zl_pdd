@@ -158,7 +158,28 @@ class PDDAutomatorV4:
         files = [f for f in os.listdir(mhtml_dir) if f.endswith(".mhtml")]
 
         async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=False)
+            # --- 找回内置浏览器路径逻辑 ---
+            browser_exe = os.path.join(self.base_path, "chrome", "chrome.exe")
+            launch_kwargs = {
+                "headless": False,
+                "args": [
+                    '--start-maximized',
+                    '--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-blink-features=AutomationControlled'
+                ]
+            }
+
+            # 如果存在内置浏览器则使用，否则尝试调取系统默认（增加兼容性）
+            if os.path.exists(browser_exe):
+                launch_kwargs["executable_path"] = browser_exe
+                self.write_gui_log("使用内置浏览器处理离线文件...")
+            else:
+                self.write_gui_log("未找到内置浏览器，尝试调用系统环境...")
+
+            # 启动浏览器
+            browser = await p.chromium.launch(**launch_kwargs)
+            # --------------------------
             context = await browser.new_context(viewport={'width': 1920, 'height': 1080})
             page = await context.new_page()
 
